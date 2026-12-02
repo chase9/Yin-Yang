@@ -5,15 +5,39 @@ import subprocess
 import unittest
 from datetime import time
 from os.path import isfile
+from unittest.mock import patch
 
 from yin_yang import daemon_handler, helpers
 from yin_yang.config import config
 from yin_yang.meta import Modes, ConfigEvent
 
 
+class FakeSystemctl:
+    """Stands in for helpers.run, so tests never start or stop the real user timer"""
+
+    def __init__(self):
+        self.commands: list[list[str]] = []
+        self.active = False
+
+    def __call__(self, command: list[str], kwargs=[], stdout=None):
+        assert command[:2] == ['systemctl', '--user'], f'Unexpected command {command}'
+        self.commands.append(command[2:])
+        match command[2]:
+            case 'start':
+                self.active = True
+            case 'stop':
+                self.active = False
+        return subprocess.CompletedProcess(command, 0)
+
+
 class DaemonTest(unittest.TestCase):
     def setUp(self) -> None:
         super().setUp()
+        self.systemctl = FakeSystemctl()
+        patcher = patch.object(daemon_handler.helpers, 'run', self.systemctl)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
         config.reset()
         config.add_event_listener(ConfigEvent.CHANGE, daemon_handler.watcher)
         config.add_event_listener(ConfigEvent.SAVE, daemon_handler.watcher)
@@ -48,18 +72,15 @@ class DaemonTest(unittest.TestCase):
     def test_starts_stops(self):
         config.mode = Modes.SCHEDULED
         config.save()
-        output = daemon_handler.run_command('is-active', stdout=subprocess.PIPE).stdout
-        self.assertEqual(b'active\n', output)
+        self.assertTrue(self.systemctl.active)
 
         config.mode = Modes.MANUAL
         config.save()
-        output = daemon_handler.run_command('is-active', stdout=subprocess.PIPE).stdout
-        self.assertEqual(b'inactive\n', output)
+        self.assertFalse(self.systemctl.active)
 
         config.mode = Modes.FOLLOW_SUN
         config.save()
-        output = daemon_handler.run_command('is-active', stdout=subprocess.PIPE).stdout
-        self.assertEqual(b'active\n', output)
+        self.assertTrue(self.systemctl.active)
 
     def test_updates_times(self):
         config.mode = Modes.SCHEDULED
@@ -91,20 +112,17 @@ class DaemonTest(unittest.TestCase):
         config.mode = Modes.SCHEDULED
         config.save()
 
-        output = daemon_handler.run_command('is-active', stdout=subprocess.PIPE).stdout
-        self.assertEqual(b'active\n', output)
+        self.assertTrue(self.systemctl.active)
 
         config.mode = Modes.MANUAL
         config.save()
 
-        output = daemon_handler.run_command('is-active', stdout=subprocess.PIPE).stdout
-        self.assertEqual(b'inactive\n', output)
+        self.assertFalse(self.systemctl.active)
 
         config.mode = Modes.FOLLOW_SUN
         config.save()
 
-        output = daemon_handler.run_command('is-active', stdout=subprocess.PIPE).stdout
-        self.assertEqual(b'active\n', output)
+        self.assertTrue(self.systemctl.active)
 
 
 if __name__ == '__main__':
